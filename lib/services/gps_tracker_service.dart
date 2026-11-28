@@ -11,8 +11,11 @@ class LiveSegmentAccumulator {
   final ActivityType activityType;
   final String activityName;
   final int plannedDurationSeconds;
+  final double userWeightKg;
 
   int actualDurationSeconds = 0;
+  int? actualReps;
+  double? actualWeightKg;
   double distanceMeters = 0.0;
   double maxSpeedKmh = 0.0;
   double elevationGainMeters = 0.0;
@@ -23,6 +26,9 @@ class LiveSegmentAccumulator {
     required this.activityType,
     required this.activityName,
     required this.plannedDurationSeconds,
+    this.userWeightKg = 75.0,
+    this.actualReps,
+    this.actualWeightKg,
   });
 
   double get avgSpeedKmh => actualDurationSeconds > 0
@@ -30,7 +36,6 @@ class LiveSegmentAccumulator {
       : 0.0;
 
   double get caloriesKcal {
-    // MET approximation based on speed/activity (assuming ~75kg runner)
     final double met;
     switch (activityType) {
       case ActivityType.walk:
@@ -50,7 +55,7 @@ class LiveSegmentAccumulator {
         break;
     }
     final hours = actualDurationSeconds / 3600.0;
-    return met * 75.0 * hours;
+    return met * userWeightKg * hours;
   }
 
   SegmentRecord toRecord() => SegmentRecord(
@@ -65,6 +70,8 @@ class LiveSegmentAccumulator {
         maxSpeedKmh: maxSpeedKmh,
         elevationGainMeters: elevationGainMeters,
         caloriesKcal: caloriesKcal,
+        actualReps: actualReps,
+        actualWeightKg: actualWeightKg,
       );
 }
 
@@ -72,8 +79,9 @@ class GpsTrackerSessionController {
   StreamSubscription<Position>? _positionSub;
 
   bool isRealGpsAvailable = false;
-  bool simulateWhenStationary = true;
+  bool simulateWhenStationary = false; // Solo simula si NO hay GPS real en absoluto (ej. emulador/PC)
   bool usedSimulation = false;
+  double userWeightKg = 75.0;
 
   double currentSpeedKmh = 0.0;
   double maxSpeedKmh = 0.0;
@@ -99,7 +107,9 @@ class GpsTrackerSessionController {
     required RoutineStep firstStep,
     required int round,
     required VoidCallback onUpdate,
+    double userWeightKg = 75.0,
   }) async {
+    this.userWeightKg = userWeightKg;
     segments.clear();
     routePoints.clear();
     startNewSegment(step: firstStep, round: round);
@@ -158,13 +168,28 @@ class GpsTrackerSessionController {
         activityType: step.type,
         activityName: step.displayName,
         plannedDurationSeconds: step.durationSeconds,
+        userWeightKg: userWeightKg,
+        actualReps: step.isRepsBased ? (step.reps ?? 10) : null,
+        actualWeightKg: step.weightKg,
       ),
     );
+  }
+
+  void updateCurrentSetData({int? reps, double? weightKg}) {
+    final seg = currentSegment;
+    if (seg == null) return;
+    if (reps != null) seg.actualReps = reps;
+    if (weightKg != null) seg.actualWeightKg = weightKg;
   }
 
   void _onRealPositionReceived(Position pos, VoidCallback onUpdate) {
     final seg = currentSegment;
     if (seg == null) return;
+
+    // Descartar lecturas con mala precisión (ej: saltos mayores a 25 metros de error)
+    if (pos.accuracy > 25.0) {
+      return;
+    }
 
     double deltaDist = 0.0;
     double elevGain = 0.0;
@@ -177,38 +202,44 @@ class GpsTrackerSessionController {
         pos.longitude,
       );
       final altDiff = pos.altitude - _lastRealPosition!.altitude;
-      if (altDiff > 0.3 && altDiff < 20.0) {
+      if (altDiff > 0.4 && altDiff < 15.0) {
         elevGain = altDiff;
       }
     }
 
-    // Ignore erratic GPS jumps > 80m in a single tick
-    if (deltaDist > 80.0) {
-      deltaDist = 0.0;
+    // Filtrar 'saltos' imposibles (teleportaciones por cambio de antena celular/GPS falso)
+    // o movimientos demasiado pequeños (ruido estando quieto < 1.5 metros)
+    if (deltaDist > 60.0) {
+      // Si saltó más de 60 metros en un tick, ignoramos la distancia pero actualizamos posición
+      _lastRealPosition = pos;
+      _lastRealPositionTime = DateTime.now();
+      return;
     }
 
     double speedMps = pos.speed;
-    if (speedMps <= 0.1 &&
-        deltaDist > 0.5 &&
-        _lastRealPositionTime != null) {
-      final secs =
-          DateTime.now().difference(_lastRealPositionTime!).inMilliseconds /
-              1000.0;
+    final now = DateTime.now();
+    if (_lastRealPositionTime != null) {
+      final secs = now.difference(_lastRealPositionTime!).inMilliseconds / 1000.0;
       if (secs > 0) {
-        speedMps = deltaDist / secs;
+        final calculatedMps = deltaDist / secs;
+        // Si el sensor no reportó velocidad o reporta 0 pero hubo distancia válida
+        if (speedMps <= 0.2 && deltaDist > 1.5) {
+          speedMps = calculatedMps;
+        }
       }
     }
 
     _lastRealPosition = pos;
-    _lastRealPositionTime = DateTime.now();
+    _lastRealPositionTime = now;
 
-    if (deltaDist > 0.3) {
+    // Solo guardamos y acumulamos si el desplazamiento supera el margen de ruido GPS (1.5 m)
+    if (deltaDist >= 1.5) {
       totalDistanceMeters += deltaDist;
       seg.distanceMeters += deltaDist;
       totalElevationGainMeters += elevGain;
       seg.elevationGainMeters += elevGain;
 
-      currentSpeedKmh = (speedMps * 3.6).clamp(0.0, 38.0);
+      currentSpeedKmh = (speedMps * 3.6).clamp(0.0, 35.0);
       if (currentSpeedKmh > seg.maxSpeedKmh) {
         seg.maxSpeedKmh = currentSpeedKmh;
       }
@@ -240,11 +271,9 @@ class GpsTrackerSessionController {
     if (seg == null) return;
     seg.actualDurationSeconds++;
 
-    final hasRecentRealMovement = _lastRealPositionTime != null &&
-        DateTime.now().difference(_lastRealPositionTime!).inSeconds < 5 &&
-        currentSpeedKmh > 0.8;
-
-    if (!hasRecentRealMovement && simulateWhenStationary) {
+    // Solo si NO hay GPS real disponible en el dispositivo (por ejemplo, probando en Chrome en PC sin GPS)
+    // generamos trayectoria simulada para que no quede vacía la interfaz. Si hay GPS real en el celular, NO simulamos.
+    if (!isRealGpsAvailable && simulateWhenStationary) {
       usedSimulation = true;
       // Realistic target speed (km/h) based on current ActivityType
       final double baseKmh;

@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/activity_item.dart';
 import '../models/routine.dart';
+import '../models/user_profile.dart';
 import '../models/workout_session.dart';
 
 class StorageService {
@@ -7,6 +9,8 @@ class StorageService {
   static const String _soundModeKey = 'apprun_sound_mode_v1';
   static const String _preAlertKey = 'apprun_pre_alert_v1';
   static const String _sessionsKey = 'apprun_sessions_v1';
+  static const String _activitiesKey = 'apprun_activities_v1';
+  static const String _userProfileKey = 'apprun_user_profile_v1';
 
   static List<Routine> get defaultRoutines => [
         const Routine(
@@ -162,9 +166,59 @@ class StorageService {
     await saveSessions(current);
   }
 
+  static Future<void> updateSession(WorkoutSession updated) async {
+    final current = await loadSessions();
+    final idx = current.indexWhere((s) => s.id == updated.id);
+    if (idx != -1) {
+      current[idx] = updated;
+      await saveSessions(current);
+    }
+  }
+
   static Future<void> deleteSession(String sessionId) async {
     final current = await loadSessions();
     current.removeWhere((s) => s.id == sessionId);
     await saveSessions(current);
+  }
+
+  static Future<UserProfile> loadUserProfile() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_userProfileKey);
+    if (raw == null || raw.isEmpty) {
+      const def = UserProfile();
+      await saveUserProfile(def);
+      return def;
+    }
+    try {
+      return UserProfile.decode(raw);
+    } catch (_) {
+      return const UserProfile();
+    }
+  }
+
+  static Future<void> saveUserProfile(UserProfile profile) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_userProfileKey, profile.encode());
+  }
+
+  static Future<List<ActivityItem>> loadActivities() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_activitiesKey);
+    if (raw == null || raw.isEmpty) {
+      final defaults = ActivityItem.defaultActivities;
+      await saveActivities(defaults);
+      return defaults;
+    }
+    try {
+      final decoded = ActivityItem.decodeList(raw);
+      return decoded.isEmpty ? ActivityItem.defaultActivities : decoded;
+    } catch (_) {
+      return ActivityItem.defaultActivities;
+    }
+  }
+
+  static Future<void> saveActivities(List<ActivityItem> activities) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_activitiesKey, ActivityItem.encodeList(activities));
   }
 }

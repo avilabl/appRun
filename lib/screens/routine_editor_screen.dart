@@ -1,11 +1,17 @@
 import 'package:flutter/material.dart';
+import '../models/activity_item.dart';
 import '../models/routine.dart';
 import '../services/sound_service.dart';
 
 class RoutineEditorScreen extends StatefulWidget {
   final Routine? initialRoutine;
+  final List<ActivityItem> activities;
 
-  const RoutineEditorScreen({super.key, this.initialRoutine});
+  const RoutineEditorScreen({
+    super.key,
+    this.initialRoutine,
+    this.activities = const [],
+  });
 
   @override
   State<RoutineEditorScreen> createState() => _RoutineEditorScreenState();
@@ -69,6 +75,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen> {
     return '$secs seg';
   }
 
+  List<ActivityItem> get _effectiveActivities => widget.activities.isEmpty
+      ? ActivityItem.defaultActivities
+      : widget.activities;
+
   Future<void> _openStepModal({RoutineStep? existing, int? index}) async {
     final result = await showModalBottomSheet<RoutineStep>(
       context: context,
@@ -77,7 +87,10 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => _StepEditorSheet(initialStep: existing),
+      builder: (ctx) => _StepEditorSheet(
+        initialStep: existing,
+        activities: _effectiveActivities,
+      ),
     );
 
     if (result != null) {
@@ -338,7 +351,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen> {
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(16),
                           side: BorderSide(
-                            color: step.type.color.withValues(alpha: 0.35),
+                            color: step.effectiveColor.withValues(alpha: 0.35),
                             width: 1.2,
                           ),
                         ),
@@ -349,17 +362,20 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen> {
                           ),
                           leading: CircleAvatar(
                             backgroundColor:
-                                step.type.color.withValues(alpha: 0.2),
-                            foregroundColor: step.type.color,
-                            child: Icon(step.type.icon),
+                                step.effectiveColor.withValues(alpha: 0.2),
+                            foregroundColor: step.effectiveColor,
+                            child: Icon(step.effectiveIcon),
                           ),
                           title: Row(
                             children: [
-                              Text(
-                                '${index + 1}. ${step.displayName}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
+                              Flexible(
+                                child: Text(
+                                  '${index + 1}. ${step.displayName}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                               const SizedBox(width: 8),
@@ -369,13 +385,14 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen> {
                                   vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: step.type.color.withValues(alpha: 0.2),
+                                  color: step.effectiveColor
+                                      .withValues(alpha: 0.2),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Text(
-                                  step.formattedDuration,
+                                  step.formattedTarget,
                                   style: TextStyle(
-                                    color: step.type.color,
+                                    color: step.effectiveColor,
                                     fontWeight: FontWeight.bold,
                                     fontSize: 13,
                                   ),
@@ -473,26 +490,54 @@ class _QuickAddChip extends StatelessWidget {
 
 class _StepEditorSheet extends StatefulWidget {
   final RoutineStep? initialStep;
+  final List<ActivityItem> activities;
 
-  const _StepEditorSheet({this.initialStep});
+  const _StepEditorSheet({
+    this.initialStep,
+    required this.activities,
+  });
 
   @override
   State<_StepEditorSheet> createState() => _StepEditorSheetState();
 }
 
 class _StepEditorSheetState extends State<_StepEditorSheet> {
+  ActivityItem? _selectedActivity;
   late ActivityType _selectedType;
+  late MeasurementType _measurementType;
+  late bool _usesWeight;
   late TextEditingController _customNameController;
   late int _minutes;
   late int _seconds;
+  late int _reps;
+  late double _weightKg;
 
   @override
   void initState() {
     super.initState();
     final step = widget.initialStep;
     _selectedType = step?.type ?? ActivityType.walk;
+
+    if (step?.activityId != null) {
+      final match = widget.activities.where((a) => a.id == step!.activityId);
+      if (match.isNotEmpty) {
+        _selectedActivity = match.first;
+      }
+    }
+    _selectedActivity ??= widget.activities.firstWhere(
+      (a) => a.isBuiltIn && a.baseType == _selectedType,
+      orElse: () => widget.activities.first,
+    );
+
+    _measurementType =
+        step?.measurementType ?? _selectedActivity?.measurementType ?? MeasurementType.time;
+    _usesWeight = (step?.weightKg != null && step!.weightKg! > 0) ||
+        (_selectedActivity?.usesWeight ?? false);
+    _reps = step?.reps ?? 12;
+    _weightKg = step?.weightKg ?? (_usesWeight ? 10.0 : 0.0);
+
     _customNameController = TextEditingController(
-      text: step?.customName ?? _selectedType.defaultName,
+      text: step?.customName ?? _selectedActivity?.shortName ?? _selectedType.defaultName,
     );
     final totalSecs = step?.durationSeconds ?? 120;
     _minutes = totalSecs ~/ 60;
@@ -505,31 +550,53 @@ class _StepEditorSheetState extends State<_StepEditorSheet> {
     super.dispose();
   }
 
-  void _selectType(ActivityType type) {
-    final oldDefault = _selectedType.defaultName;
+  void _selectActivity(ActivityItem item) {
+    final oldDefault = _selectedActivity?.shortName ?? _selectedType.defaultName;
     setState(() {
-      _selectedType = type;
+      _selectedActivity = item;
+      _selectedType = item.baseType;
+      _measurementType = item.measurementType;
+      _usesWeight = item.usesWeight;
+      if (_usesWeight && _weightKg <= 0) {
+        _weightKg = 10.0;
+      } else if (!_usesWeight) {
+        _weightKg = 0.0;
+      }
       if (_customNameController.text.trim().isEmpty ||
           _customNameController.text.trim() == oldDefault) {
-        _customNameController.text = type.defaultName;
+        _customNameController.text = item.shortName;
       }
     });
-    SoundService.instance.playActivityPattern(type);
+    if (item.customAudios.isNotEmpty) {
+      SoundService.instance.playAudioSlot(item.customAudios.first);
+    } else {
+      SoundService.instance.playActivityPattern(item.baseType);
+    }
   }
 
   void _save() {
     int totalSeconds = (_minutes * 60) + _seconds;
-    if (totalSeconds < 5) {
+    if (_measurementType == MeasurementType.reps) {
+      totalSeconds = (_reps * 3).clamp(10, 300);
+    } else if (totalSeconds < 5) {
       totalSeconds = 5; // Minimum 5 seconds
     }
+    final act = _selectedActivity;
+    final fallbackName = act?.shortName ?? _selectedType.defaultName;
     final step = RoutineStep(
       id: widget.initialStep?.id ??
           DateTime.now().microsecondsSinceEpoch.toString(),
       type: _selectedType,
       customName: _customNameController.text.trim().isEmpty
-          ? _selectedType.defaultName
+          ? fallbackName
           : _customNameController.text.trim(),
       durationSeconds: totalSeconds,
+      activityId: act?.id,
+      customIconKey: act?.iconKey,
+      customColorValue: act?.colorValue,
+      measurementType: _measurementType,
+      reps: _measurementType == MeasurementType.reps ? _reps : null,
+      weightKg: (_usesWeight && _weightKg > 0) ? _weightKg : null,
     );
     Navigator.of(context).pop(step);
   }
@@ -537,6 +604,8 @@ class _StepEditorSheetState extends State<_StepEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final activeColor = _selectedActivity?.color ?? _selectedType.color;
+    final activeIcon = _selectedActivity?.icon ?? _selectedType.icon;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomInset),
@@ -558,39 +627,45 @@ class _StepEditorSheetState extends State<_StepEditorSheet> {
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: () =>
-                      SoundService.instance.playActivityPattern(_selectedType),
+                  onPressed: () {
+                    final act = _selectedActivity;
+                    if (act != null && act.customAudios.isNotEmpty) {
+                      SoundService.instance.playAudioSlot(act.customAudios.first);
+                    } else {
+                      SoundService.instance.playActivityPattern(_selectedType);
+                    }
+                  },
                   icon: const Icon(Icons.volume_up_rounded, size: 18),
-                  label: const Text('Probar pitido'),
+                  label: const Text('Probar audio'),
                 ),
               ],
             ),
             const SizedBox(height: 12),
             const Text(
-              'Elegí el tipo de actividad:',
+              'Elegí la actividad:',
               style: TextStyle(color: Colors.white70, fontSize: 13),
             ),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: ActivityType.values.map((type) {
-                final isSelected = type == _selectedType;
+              children: widget.activities.map((item) {
+                final isSelected = _selectedActivity?.id == item.id;
                 return ChoiceChip(
                   avatar: Icon(
-                    type.icon,
+                    item.icon,
                     size: 18,
-                    color: isSelected ? Colors.white : type.color,
+                    color: isSelected ? Colors.white : item.color,
                   ),
-                  label: Text(type.defaultName),
+                  label: Text(item.shortName),
                   selected: isSelected,
-                  selectedColor: type.color,
+                  selectedColor: item.color,
                   labelStyle: TextStyle(
                     color: isSelected ? Colors.white : Colors.white70,
                     fontWeight:
                         isSelected ? FontWeight.bold : FontWeight.normal,
                   ),
-                  onSelected: (_) => _selectType(type),
+                  onSelected: (_) => _selectActivity(item),
                 );
               }).toList(),
             ),
@@ -599,8 +674,8 @@ class _StepEditorSheetState extends State<_StepEditorSheet> {
               controller: _customNameController,
               decoration: InputDecoration(
                 labelText: 'Nombre que dirá la voz (opcional)',
-                hintText: _selectedType.defaultName,
-                prefixIcon: Icon(_selectedType.icon, color: _selectedType.color),
+                hintText: _selectedActivity?.shortName ?? _selectedType.defaultName,
+                prefixIcon: Icon(activeIcon, color: activeColor),
                 filled: true,
                 fillColor: const Color(0xFF0F172A),
                 border: OutlineInputBorder(
@@ -610,87 +685,178 @@ class _StepEditorSheetState extends State<_StepEditorSheet> {
               ),
             ),
             const SizedBox(height: 18),
-            const Text(
-              'Duración del bloque:',
-              style: TextStyle(color: Colors.white70, fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _DurationCounter(
-                    label: 'MINUTOS',
-                    value: _minutes,
-                    onChanged: (v) => setState(() => _minutes = v.clamp(0, 120)),
+            if (_measurementType == MeasurementType.reps) ...[
+              const Text(
+                'Cantidad de repeticiones:',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              _DurationCounter(
+                label: 'REPETICIONES',
+                value: _reps,
+                step: 1,
+                onChanged: (v) => setState(() => _reps = v.clamp(1, 500)),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [8, 10, 12, 15, 20, 30].map((r) {
+                  return _PresetTimeButton(
+                    label: '$r reps',
+                    onTap: () => setState(() => _reps = r),
+                  );
+                }).toList(),
+              ),
+            ] else ...[
+              const Text(
+                'Duración del bloque:',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _DurationCounter(
+                      label: 'MINUTOS',
+                      value: _minutes,
+                      onChanged: (v) =>
+                          setState(() => _minutes = v.clamp(0, 120)),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _DurationCounter(
-                    label: 'SEGUNDOS',
-                    value: _seconds,
-                    step: 5,
-                    onChanged: (v) => setState(() => _seconds = v.clamp(0, 55)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _DurationCounter(
+                      label: 'SEGUNDOS',
+                      value: _seconds,
+                      step: 5,
+                      onChanged: (v) =>
+                          setState(() => _seconds = v.clamp(0, 55)),
+                    ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _PresetTimeButton(
+                    label: '30 seg',
+                    onTap: () => setState(() {
+                      _minutes = 0;
+                      _seconds = 30;
+                    }),
+                  ),
+                  _PresetTimeButton(
+                    label: '1 min',
+                    onTap: () => setState(() {
+                      _minutes = 1;
+                      _seconds = 0;
+                    }),
+                  ),
+                  _PresetTimeButton(
+                    label: '2 min',
+                    onTap: () => setState(() {
+                      _minutes = 2;
+                      _seconds = 0;
+                    }),
+                  ),
+                  _PresetTimeButton(
+                    label: '3 min',
+                    onTap: () => setState(() {
+                      _minutes = 3;
+                      _seconds = 0;
+                    }),
+                  ),
+                  _PresetTimeButton(
+                    label: '5 min',
+                    onTap: () => setState(() {
+                      _minutes = 5;
+                      _seconds = 0;
+                    }),
+                  ),
+                  _PresetTimeButton(
+                    label: '10 min',
+                    onTap: () => setState(() {
+                      _minutes = 10;
+                      _seconds = 0;
+                    }),
+                  ),
+                ],
+              ),
+            ],
+            if (_usesWeight) ...[
+              const SizedBox(height: 18),
+              const Text(
+                'Peso (kg):',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(16),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                _PresetTimeButton(
-                  label: '30 seg',
-                  onTap: () => setState(() {
-                    _minutes = 0;
-                    _seconds = 30;
-                  }),
+                child: Column(
+                  children: [
+                    const Text(
+                      'KILOGRAMOS',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.white54,
+                        letterSpacing: 1.1,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        IconButton.filledTonal(
+                          onPressed: () => setState(() =>
+                              _weightKg = (_weightKg - 2.5).clamp(0.0, 400.0)),
+                          icon: const Icon(Icons.remove_rounded, size: 20),
+                        ),
+                        Text(
+                          _weightKg == _weightKg.roundToDouble()
+                              ? '${_weightKg.toInt()} kg'
+                              : '${_weightKg.toStringAsFixed(1)} kg',
+                          style: const TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        IconButton.filledTonal(
+                          onPressed: () => setState(() =>
+                              _weightKg = (_weightKg + 2.5).clamp(0.0, 400.0)),
+                          icon: const Icon(Icons.add_rounded, size: 20),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                _PresetTimeButton(
-                  label: '1 min',
-                  onTap: () => setState(() {
-                    _minutes = 1;
-                    _seconds = 0;
-                  }),
-                ),
-                _PresetTimeButton(
-                  label: '2 min',
-                  onTap: () => setState(() {
-                    _minutes = 2;
-                    _seconds = 0;
-                  }),
-                ),
-                _PresetTimeButton(
-                  label: '3 min',
-                  onTap: () => setState(() {
-                    _minutes = 3;
-                    _seconds = 0;
-                  }),
-                ),
-                _PresetTimeButton(
-                  label: '5 min',
-                  onTap: () => setState(() {
-                    _minutes = 5;
-                    _seconds = 0;
-                  }),
-                ),
-                _PresetTimeButton(
-                  label: '10 min',
-                  onTap: () => setState(() {
-                    _minutes = 10;
-                    _seconds = 0;
-                  }),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [5.0, 10.0, 15.0, 20.0, 30.0, 40.0].map((kg) {
+                  return _PresetTimeButton(
+                    label: '${kg.toInt()} kg',
+                    onTap: () => setState(() => _weightKg = kg),
+                  );
+                }).toList(),
+              ),
+            ],
             const SizedBox(height: 22),
             SizedBox(
               width: double.infinity,
               height: 52,
               child: FilledButton.icon(
                 style: FilledButton.styleFrom(
-                  backgroundColor: _selectedType.color,
+                  backgroundColor: activeColor,
                   foregroundColor: Colors.white,
                 ),
                 onPressed: _save,

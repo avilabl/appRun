@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import '../models/activity_item.dart';
 import '../models/routine.dart';
 
 class ToneSpec {
@@ -78,6 +80,16 @@ class SoundService {
     }
   }
 
+  /// Updates TTS speech rate (0.3 to 0.8).
+  Future<void> setSpeechRate(double rate) async {
+    await init();
+    try {
+      await _tts.setSpeechRate(rate.clamp(0.3, 0.8));
+    } catch (e) {
+      debugPrint('TTS speech rate error: $e');
+    }
+  }
+
   /// Speaks a text message if the current SoundMode includes voice.
   Future<void> speak(String text) async {
     await init();
@@ -97,15 +109,63 @@ class SoundService {
     } catch (_) {}
   }
 
-  /// Announces the start of a step according to the user's selected SoundMode.
+  /// Plays a custom audio slot (recorded file, web blob/base64, or TTS phrase).
+  Future<void> playAudioSlot(ActivityAudioSlot slot) async {
+    await init();
+    if (slot.kind == AudioSlotKind.ttsPhrase) {
+      await speak(slot.value);
+      return;
+    }
+    try {
+      await _tts.stop();
+      await _beepPlayer.stop();
+      if (slot.value.startsWith('base64:')) {
+        final bytes = base64Decode(slot.value.substring(7));
+        await _beepPlayer.play(BytesSource(bytes));
+      } else if (slot.value.startsWith('blob:') ||
+          slot.value.startsWith('http://') ||
+          slot.value.startsWith('https://')) {
+        await _beepPlayer.play(UrlSource(slot.value));
+      } else {
+        await _beepPlayer.play(DeviceFileSource(slot.value));
+      }
+    } catch (e) {
+      debugPrint('Custom audio playback error: $e');
+    }
+  }
+
+  /// Announces the start of a step according to the user's selected SoundMode
+  /// and any custom audios assigned to [activity].
   Future<void> announceStepStart(
     RoutineStep step,
     SoundMode mode, {
+    ActivityItem? activity,
     int? currentRound,
     int? totalRounds,
     bool isFirstStepOfNewRound = false,
   }) async {
     await init();
+
+    if (activity != null && activity.customAudios.isNotEmpty) {
+      final slot = activity.customAudios[
+          math.Random().nextInt(activity.customAudios.length)];
+
+      if (slot.kind == AudioSlotKind.file) {
+        await playAudioSlot(slot);
+        return;
+      }
+
+      if (mode == SoundMode.beepsOnly || mode == SoundMode.voiceAndBeeps) {
+        await playActivityPattern(step.type);
+      }
+      if (mode == SoundMode.voiceOnly || mode == SoundMode.voiceAndBeeps) {
+        if (mode == SoundMode.voiceAndBeeps) {
+          await Future.delayed(const Duration(milliseconds: 400));
+        }
+        await speak(slot.value);
+      }
+      return;
+    }
 
     if (mode == SoundMode.beepsOnly || mode == SoundMode.voiceAndBeeps) {
       await playActivityPattern(step.type);
@@ -123,7 +183,7 @@ class SoundService {
           ? 'Vuelta $currentRound de $totalRounds. '
           : '';
       final message =
-          '$roundPrefix¡Vamos! ${step.displayName}, durante ${step.spokenDuration}.';
+          '$roundPrefix¡Vamos! ${step.displayName}, ${step.spokenTarget}.';
       await speak(message);
     }
   }
@@ -153,7 +213,7 @@ class SoundService {
     }
 
     await speak(
-      'En $secondsRemaining segundos: ${nextStep.displayName}, ${nextStep.spokenDuration}.',
+      'En $secondsRemaining segundos: ${nextStep.displayName}, ${nextStep.spokenTarget}.',
     );
   }
 

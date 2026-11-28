@@ -281,13 +281,47 @@ class HistoryTabView extends StatelessWidget {
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text(
-                                      '${s.segments.length} segmentos • Máx ${s.maxSpeedKmh.toStringAsFixed(1)} km/h • ${s.totalCaloriesKcal.round()} kcal',
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.white60,
+                                    Expanded(
+                                      child: Wrap(
+                                        spacing: 8,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            '${s.segments.length} segmentos • Máx ${s.maxSpeedKmh.toStringAsFixed(1)} km/h • ${s.totalCaloriesKcal.round()} kcal',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              color: Colors.white60,
+                                            ),
+                                          ),
+                                          if (s.effortFeedback != null)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: s.effortFeedback!.color
+                                                    .withValues(alpha: 0.16),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                              child: Text(
+                                                '${s.effortFeedback!.emoji} ${s.effortFeedback!.label}',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.bold,
+                                                  color:
+                                                      s.effortFeedback!.color,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
+                                    const SizedBox(width: 8),
                                     const Row(
                                       children: [
                                         Text(

@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import '../models/activity_item.dart';
 import '../models/routine.dart';
+import '../models/user_profile.dart';
 import '../models/workout_session.dart';
 import '../services/gps_tracker_service.dart';
 import '../services/sound_service.dart';
@@ -10,6 +13,8 @@ import 'session_detail_screen.dart';
 
 class WorkoutPlayerScreen extends StatefulWidget {
   final Routine routine;
+  final List<ActivityItem> activities;
+  final UserProfile userProfile;
   final SoundMode initialSoundMode;
   final bool initialPreAlert;
   final ValueChanged<SoundMode>? onSoundModeChanged;
@@ -17,6 +22,8 @@ class WorkoutPlayerScreen extends StatefulWidget {
   const WorkoutPlayerScreen({
     super.key,
     required this.routine,
+    this.activities = const [],
+    this.userProfile = const UserProfile(),
     required this.initialSoundMode,
     required this.initialPreAlert,
     this.onSoundModeChanged,
@@ -33,6 +40,9 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
   int _currentRound = 1; // 1-based
   int _currentStepIndex = 0; // 0-based
   late int _stepSecondsLeft;
+  int _repsStepElapsedSeconds = 0;
+  int? _liveReps;
+  double? _liveWeightKg;
 
   bool _isRunning = false;
   bool _isFinished = false;
@@ -41,6 +51,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
   late DateTime _sessionStartedAt;
   final GpsTrackerSessionController _gpsTracker = GpsTrackerSessionController();
   WorkoutSession? _savedSession;
+  final TextEditingController _feedbackNotesController = TextEditingController();
 
   Timer? _ticker;
   DateTime? _lastTickTime;
@@ -51,6 +62,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
     _soundMode = widget.initialSoundMode;
     _preAlertEnabled = widget.initialPreAlert;
     _stepSecondsLeft = widget.routine.steps.first.durationSeconds;
+    _syncLiveTargetsFromCurrentStep();
     _sessionStartedAt = DateTime.now();
 
     _enableWakelock();
@@ -58,6 +70,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
       await _gpsTracker.startTracking(
         firstStep: _currentStep,
         round: _currentRound,
+        userWeightKg: widget.userProfile.weightKg,
         onUpdate: () {
           if (mounted) setState(() {});
         },
@@ -66,6 +79,12 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
         _startWorkout(announceCurrent: true);
       }
     });
+  }
+
+  void _syncLiveTargetsFromCurrentStep() {
+    final s = widget.routine.steps[_currentStepIndex];
+    _liveReps = s.isRepsBased ? (s.reps ?? 10) : null;
+    _liveWeightKg = s.weightKg;
   }
 
   Future<void> _enableWakelock() async {
@@ -83,6 +102,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _feedbackNotesController.dispose();
     _gpsTracker.dispose();
     SoundService.instance.stopAll();
     _disableWakelock();
@@ -90,6 +110,18 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
   }
 
   RoutineStep get _currentStep => widget.routine.steps[_currentStepIndex];
+
+  ActivityItem? _resolveActivity(RoutineStep step) {
+    final pool = widget.activities.isEmpty
+        ? ActivityItem.defaultActivities
+        : widget.activities;
+    if (step.activityId != null) {
+      final byId = pool.where((a) => a.id == step.activityId);
+      if (byId.isNotEmpty) return byId.first;
+    }
+    final byType = pool.where((a) => a.isBuiltIn && a.baseType == step.type);
+    return byType.isNotEmpty ? byType.first : null;
+  }
 
   RoutineStep? get _nextStep {
     if (_currentStepIndex + 1 < widget.routine.steps.length) {
@@ -108,8 +140,9 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
     for (int i = 0; i < _currentStepIndex; i++) {
       completedStepsInCurrentRound += widget.routine.steps[i].durationSeconds;
     }
-    final elapsedInCurrentStep =
-        _currentStep.durationSeconds - _stepSecondsLeft;
+    final elapsedInCurrentStep = _currentStep.isRepsBased
+        ? _repsStepElapsedSeconds
+        : _currentStep.durationSeconds - _stepSecondsLeft;
     return completedRoundsSeconds +
         completedStepsInCurrentRound +
         elapsedInCurrentStep;
@@ -134,6 +167,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
       SoundService.instance.announceStepStart(
         _currentStep,
         _soundMode,
+        activity: _resolveActivity(_currentStep),
         currentRound: _currentRound,
         totalRounds: widget.routine.rounds,
         isFirstStepOfNewRound: _currentStepIndex == 0,
@@ -177,6 +211,13 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
   void _onOneSecondElapsed() {
     _gpsTracker.onOneSecondTick(_elapsedTotalSeconds + 1);
 
+    if (_currentStep.isRepsBased) {
+      setState(() {
+        _repsStepElapsedSeconds++;
+      });
+      return;
+    }
+
     if (_stepSecondsLeft > 1) {
       setState(() {
         _stepSecondsLeft--;
@@ -197,16 +238,22 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
   }
 
   void _advanceToNextStep() {
+    if (widget.userProfile.vibrationEnabled) {
+      HapticFeedback.heavyImpact();
+    }
     if (_currentStepIndex + 1 < widget.routine.steps.length) {
       setState(() {
         _currentStepIndex++;
         _stepSecondsLeft = _currentStep.durationSeconds;
+        _repsStepElapsedSeconds = 0;
+        _syncLiveTargetsFromCurrentStep();
         _lastTickTime = DateTime.now();
       });
       _gpsTracker.startNewSegment(step: _currentStep, round: _currentRound);
       SoundService.instance.announceStepStart(
         _currentStep,
         _soundMode,
+        activity: _resolveActivity(_currentStep),
         currentRound: _currentRound,
         totalRounds: widget.routine.rounds,
         isFirstStepOfNewRound: false,
@@ -216,12 +263,15 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
         _currentRound++;
         _currentStepIndex = 0;
         _stepSecondsLeft = _currentStep.durationSeconds;
+        _repsStepElapsedSeconds = 0;
+        _syncLiveTargetsFromCurrentStep();
         _lastTickTime = DateTime.now();
       });
       _gpsTracker.startNewSegment(step: _currentStep, round: _currentRound);
       SoundService.instance.announceStepStart(
         _currentStep,
         _soundMode,
+        activity: _resolveActivity(_currentStep),
         currentRound: _currentRound,
         totalRounds: widget.routine.rounds,
         isFirstStepOfNewRound: true,
@@ -252,15 +302,19 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
   }
 
   void _skipPrevious() {
-    if (_currentStep.durationSeconds - _stepSecondsLeft > 3) {
+    if (!_currentStep.isRepsBased &&
+        _currentStep.durationSeconds - _stepSecondsLeft > 3) {
       setState(() {
         _stepSecondsLeft = _currentStep.durationSeconds;
+        _repsStepElapsedSeconds = 0;
         _lastTickTime = DateTime.now();
       });
     } else if (_currentStepIndex > 0) {
       setState(() {
         _currentStepIndex--;
         _stepSecondsLeft = _currentStep.durationSeconds;
+        _repsStepElapsedSeconds = 0;
+        _syncLiveTargetsFromCurrentStep();
         _isFinished = false;
         _lastTickTime = DateTime.now();
       });
@@ -270,6 +324,8 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
         _currentRound--;
         _currentStepIndex = widget.routine.steps.length - 1;
         _stepSecondsLeft = _currentStep.durationSeconds;
+        _repsStepElapsedSeconds = 0;
+        _syncLiveTargetsFromCurrentStep();
         _isFinished = false;
         _lastTickTime = DateTime.now();
       });
@@ -280,6 +336,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
       SoundService.instance.announceStepStart(
         _currentStep,
         _soundMode,
+        activity: _resolveActivity(_currentStep),
         currentRound: _currentRound,
         totalRounds: widget.routine.rounds,
       );
@@ -297,6 +354,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
     await _gpsTracker.startTracking(
       firstStep: widget.routine.steps.first,
       round: 1,
+      userWeightKg: widget.userProfile.weightKg,
       onUpdate: () {
         if (mounted) setState(() {});
       },
@@ -306,6 +364,9 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
       _currentRound = 1;
       _currentStepIndex = 0;
       _stepSecondsLeft = widget.routine.steps.first.durationSeconds;
+      _repsStepElapsedSeconds = 0;
+      _syncLiveTargetsFromCurrentStep();
+      _feedbackNotesController.clear();
       _isFinished = false;
       _isRunning = false;
       _savedSession = null;
@@ -327,6 +388,17 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
     widget.onSoundModeChanged?.call(nextMode);
   }
 
+  Future<void> _updateFeedback({EffortLevel? effort, String? notes}) async {
+    final current = _savedSession;
+    if (current == null) return;
+    final updated = current.copyWith(
+      effortFeedback: effort,
+      notes: notes,
+    );
+    setState(() => _savedSession = updated);
+    await StorageService.updateSession(updated);
+  }
+
   String _formatClock(int totalSeconds) {
     final mins = totalSeconds ~/ 60;
     final secs = totalSeconds % 60;
@@ -338,19 +410,23 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
     final step = _currentStep;
     final next = _nextStep;
     final activeColor =
-        _isFinished ? const Color(0xFF10B981) : step.type.color;
+        _isFinished ? const Color(0xFF10B981) : step.effectiveColor;
 
     final stepProgress = _isFinished
         ? 1.0
-        : 1.0 - (_stepSecondsLeft / step.durationSeconds).clamp(0.0, 1.0);
+        : step.isRepsBased
+            ? 1.0
+            : 1.0 - (_stepSecondsLeft / step.durationSeconds).clamp(0.0, 1.0);
 
     final totalProgress = widget.routine.totalDurationSeconds > 0
         ? (_elapsedTotalSeconds / widget.routine.totalDurationSeconds)
             .clamp(0.0, 1.0)
         : 0.0;
 
-    final isPreAlertWindow =
-        !_isFinished && _stepSecondsLeft <= 10 && _stepSecondsLeft > 0;
+    final isPreAlertWindow = !_isFinished &&
+        !step.isRepsBased &&
+        _stepSecondsLeft <= 10 &&
+        _stepSecondsLeft > 0;
 
     final currentSegDist = _gpsTracker.currentSegment?.distanceMeters ?? 0.0;
 
@@ -547,7 +623,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
                                   Icon(
                                     _isFinished
                                         ? Icons.emoji_events_rounded
-                                        : step.type.icon,
+                                        : step.effectiveIcon,
                                     color: activeColor,
                                     size: 20,
                                   ),
@@ -568,7 +644,9 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
                             ),
                             const SizedBox(height: 10),
                             Text(
-                              _formatClock(_stepSecondsLeft),
+                              !_isFinished && step.isRepsBased
+                                  ? '${step.reps ?? 10}'
+                                  : _formatClock(_stepSecondsLeft),
                               style: TextStyle(
                                 fontSize: 60,
                                 fontWeight: FontWeight.w900,
@@ -581,13 +659,50 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
                                 ],
                               ),
                             ),
+                            if (!_isFinished && step.isRepsBased) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'REPETICIONES',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 1.2,
+                                  color: activeColor,
+                                ),
+                              ),
+                            ],
+                            if (!_isFinished &&
+                                step.formattedWeight.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF59E0B)
+                                      .withValues(alpha: 0.2),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  '🏋️ ${step.formattedWeight}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFFFBBF24),
+                                  ),
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 8),
                             Text(
                               _isFinished
                                   ? 'Sesión guardada en Historial'
-                                  : _isRunning
-                                      ? step.type.beepDescription
-                                      : 'EN PAUSA',
+                                  : !_isRunning
+                                      ? 'EN PAUSA'
+                                      : step.isRepsBased
+                                          ? 'Tiempo serie: ${_formatClock(_repsStepElapsedSeconds)}'
+                                          : step.type.beepDescription,
                               style: TextStyle(
                                 color: _isRunning
                                     ? Colors.white60
@@ -604,8 +719,212 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
 
                   const Spacer(),
 
-                  // If finished: button to open GPS Map & Split Table immediately!
-                  if (_isFinished && _savedSession != null)
+                  if (!_isFinished && (step.isRepsBased || _liveWeightKg != null))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.white10),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            if (step.isRepsBased)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text(
+                                    'Reps reales:',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      final next = ((_liveReps ?? 10) - 1)
+                                          .clamp(1, 500);
+                                      setState(() => _liveReps = next);
+                                      _gpsTracker.updateCurrentSetData(
+                                        reps: next,
+                                      );
+                                    },
+                                    icon: const Icon(
+                                      Icons.remove_circle_outline_rounded,
+                                      size: 20,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${_liveReps ?? step.reps ?? 10}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      final next = ((_liveReps ?? 10) + 1)
+                                          .clamp(1, 500);
+                                      setState(() => _liveReps = next);
+                                      _gpsTracker.updateCurrentSetData(
+                                        reps: next,
+                                      );
+                                    },
+                                    icon: const Icon(
+                                      Icons.add_circle_outline_rounded,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            if (_liveWeightKg != null)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text(
+                                    'Peso:',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      final next = ((_liveWeightKg ?? 0) - 2.5)
+                                          .clamp(0.0, 400.0);
+                                      setState(() => _liveWeightKg = next);
+                                      _gpsTracker.updateCurrentSetData(
+                                        weightKg: next,
+                                      );
+                                    },
+                                    icon: const Icon(
+                                      Icons.remove_circle_outline_rounded,
+                                      size: 20,
+                                    ),
+                                  ),
+                                  Text(
+                                    _liveWeightKg! ==
+                                            _liveWeightKg!.roundToDouble()
+                                        ? '${_liveWeightKg!.toInt()} kg'
+                                        : '${_liveWeightKg!.toStringAsFixed(1)} kg',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                      color: Color(0xFFFBBF24),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      final next = ((_liveWeightKg ?? 0) + 2.5)
+                                          .clamp(0.0, 400.0);
+                                      setState(() => _liveWeightKg = next);
+                                      _gpsTracker.updateCurrentSetData(
+                                        weightKg: next,
+                                      );
+                                    },
+                                    icon: const Icon(
+                                      Icons.add_circle_outline_rounded,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                  if (!_isFinished && step.isRepsBased)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: activeColor,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                          onPressed: _advanceToNextStep,
+                          icon: const Icon(Icons.check_circle_rounded),
+                          label: const Text(
+                            'COMPLETAR SERIE Y CONTINUAR',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  // If finished: feedback card + button to open GPS Map & Split Table!
+                  if (_isFinished && _savedSession != null) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '¿Cómo sentiste el entrenamiento?',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: EffortLevel.values.map((level) {
+                              final selected =
+                                  _savedSession?.effortFeedback == level;
+                              return ChoiceChip(
+                                label: Text('${level.emoji} ${level.label}'),
+                                selected: selected,
+                                selectedColor:
+                                    level.color.withValues(alpha: 0.3),
+                                onSelected: (_) =>
+                                    _updateFeedback(effort: level),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _feedbackNotesController,
+                            onChanged: (txt) => _updateFeedback(notes: txt),
+                            decoration: InputDecoration(
+                              hintText: 'Nota opcional (ej: subí peso en sentadilla)',
+                              isDense: true,
+                              filled: true,
+                              fillColor: const Color(0xFF0F172A),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: SizedBox(
@@ -638,8 +957,8 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
                           ),
                         ),
                       ),
-                    )
-                  else
+                    ),
+                  ] else
                     // Upcoming Activity Banner ("Qué viene después")
                     AnimatedContainer(
                       duration: const Duration(milliseconds: 300),
@@ -681,9 +1000,9 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
                               children: [
                                 CircleAvatar(
                                   backgroundColor:
-                                      next.type.color.withValues(alpha: 0.2),
-                                  foregroundColor: next.type.color,
-                                  child: Icon(next.type.icon),
+                                      next.effectiveColor.withValues(alpha: 0.2),
+                                  foregroundColor: next.effectiveColor,
+                                  child: Icon(next.effectiveIcon),
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
@@ -706,7 +1025,7 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        '${next.displayName} • ${next.formattedDuration}',
+                                        '${next.displayName} • ${next.formattedTarget}',
                                         style: const TextStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.bold,
@@ -718,7 +1037,11 @@ class _WorkoutPlayerScreenState extends State<WorkoutPlayerScreen> {
                                 IconButton(
                                   tooltip: 'Escuchar aviso',
                                   onPressed: () => SoundService.instance
-                                      .announceStepStart(next, _soundMode),
+                                      .announceStepStart(
+                                    next,
+                                    _soundMode,
+                                    activity: _resolveActivity(next),
+                                  ),
                                   icon: const Icon(
                                     Icons.volume_up_rounded,
                                     color: Colors.white70,

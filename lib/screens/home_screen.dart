@@ -1,10 +1,16 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../models/activity_item.dart';
 import '../models/routine.dart';
+import '../models/user_profile.dart';
 import '../models/workout_session.dart';
 import '../services/sound_service.dart';
 import '../services/storage_service.dart';
+import 'activities_tab_view.dart';
+import 'activity_editor_screen.dart';
 import 'history_tab_view.dart';
 import 'routine_editor_screen.dart';
+import 'settings_tab_view.dart';
 import 'workout_player_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -15,33 +21,76 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  int _selectedTabIndex = 0; // 0 = Rutinas, 1 = Historial GPS
+  int _selectedTabIndex = 0; // 0 = Rutinas, 1 = Actividades, 2 = Historial GPS, 3 = Configuración
   List<Routine> _routines = [];
+  List<ActivityItem> _activities = [];
   List<WorkoutSession> _sessions = [];
   SoundMode _soundMode = SoundMode.voiceAndBeeps;
   bool _preAlertEnabled = true;
   bool _isLoading = true;
+  UserProfile _userProfile = const UserProfile();
+  late String _welcomeGreeting;
 
   @override
   void initState() {
     super.initState();
+    _welcomeGreeting = _generateRandomGreeting(_userProfile.name);
     _loadInitialData();
+  }
+
+  String _generateRandomGreeting(String name) {
+    final hour = DateTime.now().hour;
+    final timeGreeting = hour >= 6 && hour < 13
+        ? 'Buen día'
+        : hour >= 13 && hour < 20
+            ? 'Buenas tardes'
+            : 'Buenas noches';
+
+    final options = [
+      '¡Hola, $name!',
+      '¿Cómo va, $name?',
+      '¿Qué tal, $name?',
+      '¡Buenas, $name!',
+      '¡$timeGreeting, $name!',
+      '¿Listo para entrenar, $name?',
+    ];
+
+    final random = math.Random();
+    return options[random.nextInt(options.length)];
   }
 
   Future<void> _loadInitialData() async {
     SoundService.instance.init();
     final routines = await StorageService.loadRoutines();
+    final activities = await StorageService.loadActivities();
     final sessions = await StorageService.loadSessions();
     final soundMode = await StorageService.loadSoundMode();
     final preAlert = await StorageService.loadPreAlertEnabled();
+    final profile = await StorageService.loadUserProfile();
     if (!mounted) return;
     setState(() {
       _routines = routines;
+      _activities = activities;
       _sessions = sessions;
       _soundMode = soundMode;
       _preAlertEnabled = preAlert;
+      _userProfile = profile;
+      _welcomeGreeting = _generateRandomGreeting(profile.name);
       _isLoading = false;
     });
+    SoundService.instance.setSpeechRate(profile.ttsSpeechRate);
+  }
+
+  Future<void> _updateUserProfile(UserProfile updated) async {
+    final nameChanged = updated.name != _userProfile.name;
+    setState(() {
+      _userProfile = updated;
+      if (nameChanged) {
+        _welcomeGreeting = _generateRandomGreeting(updated.name);
+      }
+    });
+    await StorageService.saveUserProfile(updated);
+    await SoundService.instance.setSpeechRate(updated.ttsSpeechRate);
   }
 
   Future<void> _reloadSessions() async {
@@ -65,7 +114,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _createNewRoutine() async {
     final created = await Navigator.of(context).push<Routine>(
       MaterialPageRoute(
-        builder: (_) => const RoutineEditorScreen(),
+        builder: (_) => RoutineEditorScreen(activities: _activities),
       ),
     );
     if (created != null) {
@@ -79,7 +128,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _editRoutine(int index) async {
     final updated = await Navigator.of(context).push<Routine>(
       MaterialPageRoute(
-        builder: (_) => RoutineEditorScreen(initialRoutine: _routines[index]),
+        builder: (_) => RoutineEditorScreen(
+          initialRoutine: _routines[index],
+          activities: _activities,
+        ),
       ),
     );
     if (updated != null) {
@@ -88,6 +140,52 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       await StorageService.saveRoutines(_routines);
     }
+  }
+
+  Future<void> _createActivity() async {
+    final created = await Navigator.of(context).push<ActivityItem>(
+      MaterialPageRoute(
+        builder: (_) => const ActivityEditorScreen(),
+      ),
+    );
+    if (created != null) {
+      setState(() {
+        _activities.add(created);
+      });
+      await StorageService.saveActivities(_activities);
+    }
+  }
+
+  Future<void> _editActivity(ActivityItem item) async {
+    final updated = await Navigator.of(context).push<ActivityItem>(
+      MaterialPageRoute(
+        builder: (_) => ActivityEditorScreen(initialActivity: item),
+      ),
+    );
+    if (updated != null) {
+      setState(() {
+        final idx = _activities.indexWhere((a) => a.id == updated.id);
+        if (idx != -1) {
+          _activities[idx] = updated;
+        }
+      });
+      await StorageService.saveActivities(_activities);
+    }
+  }
+
+  Future<void> _deleteActivity(ActivityItem item) async {
+    setState(() {
+      _activities.removeWhere((a) => a.id == item.id);
+    });
+    await StorageService.saveActivities(_activities);
+  }
+
+  Future<void> _restoreDefaultActivities() async {
+    final defaults = ActivityItem.defaultActivities;
+    setState(() {
+      _activities = defaults;
+    });
+    await StorageService.saveActivities(_activities);
   }
 
   Future<void> _deleteRoutine(int index) async {
@@ -135,6 +233,8 @@ class _HomeScreenState extends State<HomeScreen> {
       MaterialPageRoute(
         builder: (_) => WorkoutPlayerScreen(
           routine: routine,
+          activities: _activities,
+          userProfile: _userProfile,
           initialSoundMode: _soundMode,
           initialPreAlert: _preAlertEnabled,
           onSoundModeChanged: (newMode) {
@@ -332,11 +432,28 @@ class _HomeScreenState extends State<HomeScreen> {
           ? const Center(child: CircularProgressIndicator())
           : _selectedTabIndex == 0
               ? _buildRoutinesTab()
-              : HistoryTabView(
-                  sessions: _sessions,
-                  onDeleteSession: _deleteSession,
-                  onRestoreSample: _restoreSampleSession,
-                ),
+              : _selectedTabIndex == 1
+                  ? ActivitiesTabView(
+                      activities: _activities,
+                      onCreateActivity: _createActivity,
+                      onEditActivity: _editActivity,
+                      onDeleteActivity: _deleteActivity,
+                      onRestoreDefaults: _restoreDefaultActivities,
+                    )
+                  : _selectedTabIndex == 2
+                      ? HistoryTabView(
+                          sessions: _sessions,
+                          onDeleteSession: _deleteSession,
+                          onRestoreSample: _restoreSampleSession,
+                        )
+                      : SettingsTabView(
+                          userProfile: _userProfile,
+                          onUserProfileChanged: _updateUserProfile,
+                          currentSoundMode: _soundMode,
+                          preAlertEnabled: _preAlertEnabled,
+                          onSoundModeChanged: _updateSoundMode,
+                          onPreAlertChanged: _updatePreAlert,
+                        ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedTabIndex,
         onDestinationSelected: (idx) {
@@ -352,6 +469,14 @@ class _HomeScreenState extends State<HomeScreen> {
               color: Color(0xFF10B981),
             ),
             label: 'Rutinas',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.fitness_center_outlined),
+            selectedIcon: Icon(
+              Icons.fitness_center_rounded,
+              color: Color(0xFF10B981),
+            ),
+            label: 'Actividades',
           ),
           NavigationDestination(
             icon: Badge(
@@ -369,6 +494,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             label: 'Historial GPS',
           ),
+          const NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(
+              Icons.settings_rounded,
+              color: Color(0xFF10B981),
+            ),
+            label: 'Configuración',
+          ),
         ],
       ),
       floatingActionButton: _selectedTabIndex == 0
@@ -377,7 +510,13 @@ class _HomeScreenState extends State<HomeScreen> {
               icon: const Icon(Icons.add_rounded),
               label: const Text('Nueva Rutina'),
             )
-          : null,
+          : _selectedTabIndex == 1
+              ? FloatingActionButton.extended(
+                  onPressed: _createActivity,
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Nueva Actividad'),
+                )
+              : null,
     );
   }
 
@@ -385,73 +524,69 @@ class _HomeScreenState extends State<HomeScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Top Audio Banner
-        GestureDetector(
-          onTap: _showAudioSettingsModal,
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            padding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 12,
-            ),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [
-                  const Color(0xFF0284C7).withValues(alpha: 0.25),
-                  const Color(0xFF10B981).withValues(alpha: 0.15),
-                ],
-              ),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: const Color(0xFF38BDF8).withValues(alpha: 0.35),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  _soundMode.icon,
-                  color: const Color(0xFF38BDF8),
-                  size: 28,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Modo Auriculares: ${_soundMode.label}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
-                      ),
-                      Text(
-                        _preAlertEnabled
-                            ? 'Pre-aviso a los 10 seg + GPS activo por segmento'
-                            : 'Tocá para configurar voz o probar pitidos',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Icon(
-                  Icons.tune_rounded,
-                  color: Colors.white70,
-                  size: 20,
-                ),
+        // Banner de Bienvenida Dinámico
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                const Color(0xFF10B981).withValues(alpha: 0.20),
+                const Color(0xFF0284C7).withValues(alpha: 0.16),
               ],
             ),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: const Color(0xFF10B981).withValues(alpha: 0.35),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.waving_hand_rounded,
+                  color: Color(0xFF10B981),
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _welcomeGreeting,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'Elegí una rutina y dale play para arrancar.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
 
         Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: 18,
-            vertical: 4,
-          ),
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -631,19 +766,23 @@ class _RoutineCard extends StatelessWidget {
                     vertical: 5,
                   ),
                   decoration: BoxDecoration(
-                    color: step.type.color.withValues(alpha: 0.15),
+                    color: step.effectiveColor.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: step.type.color.withValues(alpha: 0.4),
+                      color: step.effectiveColor.withValues(alpha: 0.4),
                     ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(step.type.icon, size: 14, color: step.type.color),
+                      Icon(
+                        step.effectiveIcon,
+                        size: 14,
+                        color: step.effectiveColor,
+                      ),
                       const SizedBox(width: 5),
                       Text(
-                        '${step.displayName} (${step.formattedDuration})',
+                        '${step.displayName} (${step.formattedTarget})',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,

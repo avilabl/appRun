@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'activity_item.dart';
 
 enum ActivityType {
   walk,
@@ -113,16 +114,65 @@ class RoutineStep {
   final ActivityType type;
   final String customName;
   final int durationSeconds;
+  final String? activityId;
+  final String? customIconKey;
+  final int? customColorValue;
+  final MeasurementType measurementType;
+  final int? reps;
+  final double? weightKg;
 
   const RoutineStep({
     required this.id,
     required this.type,
     required this.customName,
     required this.durationSeconds,
+    this.activityId,
+    this.customIconKey,
+    this.customColorValue,
+    this.measurementType = MeasurementType.time,
+    this.reps,
+    this.weightKg,
   });
 
   String get displayName =>
       customName.trim().isEmpty ? type.defaultName : customName.trim();
+
+  IconData get effectiveIcon =>
+      customIconKey != null ? ActivityIcons.fromKey(customIconKey!) : type.icon;
+
+  Color get effectiveColor =>
+      customColorValue != null ? Color(customColorValue!) : type.color;
+
+  bool get isRepsBased => measurementType == MeasurementType.reps;
+
+  String get formattedWeight {
+    final w = weightKg;
+    if (w == null || w <= 0) return '';
+    final formatted = w == w.roundToDouble()
+        ? w.toInt().toString()
+        : w.toStringAsFixed(1);
+    return '$formatted kg';
+  }
+
+  String get formattedTarget {
+    final base = isRepsBased ? '${reps ?? 10} reps' : formattedDuration;
+    final w = formattedWeight;
+    return w.isNotEmpty ? '$base • $w' : base;
+  }
+
+  String get spokenTarget {
+    final base = isRepsBased
+        ? '${reps ?? 10} repeticiones'
+        : 'durante $spokenDuration';
+    final w = weightKg;
+    if (w != null && w > 0) {
+      final wStr = w == w.roundToDouble()
+          ? w.toInt().toString()
+          : w.toStringAsFixed(1);
+      return '$base con $wStr kilos';
+    }
+    return base;
+  }
 
   String get formattedDuration {
     final mins = durationSeconds ~/ 60;
@@ -154,12 +204,24 @@ class RoutineStep {
     ActivityType? type,
     String? customName,
     int? durationSeconds,
+    String? activityId,
+    String? customIconKey,
+    int? customColorValue,
+    MeasurementType? measurementType,
+    int? reps,
+    double? weightKg,
   }) {
     return RoutineStep(
       id: id ?? this.id,
       type: type ?? this.type,
       customName: customName ?? this.customName,
       durationSeconds: durationSeconds ?? this.durationSeconds,
+      activityId: activityId ?? this.activityId,
+      customIconKey: customIconKey ?? this.customIconKey,
+      customColorValue: customColorValue ?? this.customColorValue,
+      measurementType: measurementType ?? this.measurementType,
+      reps: reps ?? this.reps,
+      weightKg: weightKg ?? this.weightKg,
     );
   }
 
@@ -168,6 +230,12 @@ class RoutineStep {
         'type': type.name,
         'customName': customName,
         'durationSeconds': durationSeconds,
+        if (activityId != null) 'activityId': activityId,
+        if (customIconKey != null) 'customIconKey': customIconKey,
+        if (customColorValue != null) 'customColorValue': customColorValue,
+        'measurementType': measurementType.name,
+        if (reps != null) 'reps': reps,
+        if (weightKg != null) 'weightKg': weightKg,
       };
 
   factory RoutineStep.fromJson(Map<String, dynamic> json) {
@@ -176,11 +244,22 @@ class RoutineStep {
       (e) => e.name == typeName,
       orElse: () => ActivityType.walk,
     );
+    final measureName = json['measurementType'] as String? ?? 'time';
+    final measurementType = MeasurementType.values.firstWhere(
+      (m) => m.name == measureName,
+      orElse: () => MeasurementType.time,
+    );
     return RoutineStep(
       id: json['id'] as String? ?? DateTime.now().microsecondsSinceEpoch.toString(),
       type: activityType,
       customName: json['customName'] as String? ?? activityType.defaultName,
       durationSeconds: (json['durationSeconds'] as num?)?.toInt() ?? 60,
+      activityId: json['activityId'] as String?,
+      customIconKey: json['customIconKey'] as String?,
+      customColorValue: (json['customColorValue'] as num?)?.toInt(),
+      measurementType: measurementType,
+      reps: (json['reps'] as num?)?.toInt(),
+      weightKg: (json['weightKg'] as num?)?.toDouble(),
     );
   }
 }

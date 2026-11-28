@@ -541,6 +541,81 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
           const SizedBox(height: 18),
 
+          if (s.effortFeedback != null ||
+              (s.notes != null && s.notes!.trim().isNotEmpty)) ...[
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: (s.effortFeedback?.color ?? const Color(0xFF38BDF8))
+                      .withValues(alpha: 0.35),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.rate_review_rounded,
+                            color: Color(0xFF38BDF8),
+                            size: 20,
+                          ),
+                          SizedBox(width: 8),
+                          Text(
+                            'SENSACIÓN Y NOTAS',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (s.effortFeedback != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: s.effortFeedback!.color
+                                .withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '${s.effortFeedback!.emoji} ${s.effortFeedback!.label}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                              color: s.effortFeedback!.color,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (s.notes != null && s.notes!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      s.notes!.trim(),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: Colors.white70,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+          ],
+
           // 5. Detailed Segment Split Table (Tabla de Segmentos)
           Container(
             padding: const EdgeInsets.all(16),
@@ -630,7 +705,23 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                 ),
                                 const SizedBox(width: 6),
                                 Text(
-                                  seg.activityName,
+                                  () {
+                                    final extras = <String>[];
+                                    if (seg.actualReps != null) {
+                                      extras.add('${seg.actualReps}r');
+                                    }
+                                    if (seg.actualWeightKg != null &&
+                                        seg.actualWeightKg! > 0) {
+                                      final w = seg.actualWeightKg!;
+                                      final wStr = w == w.roundToDouble()
+                                          ? w.toInt().toString()
+                                          : w.toStringAsFixed(1);
+                                      extras.add('${wStr}kg');
+                                    }
+                                    return extras.isEmpty
+                                        ? seg.activityName
+                                        : '${seg.activityName} (${extras.join(" • ")})';
+                                  }(),
                                   style: TextStyle(
                                     color: seg.activityType.color,
                                     fontWeight: FontWeight.bold,
@@ -769,9 +860,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
       ),
       children: [
         TileLayer(
-          urlTemplate:
-              'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-          subdomains: const ['a', 'b', 'c', 'd'],
+          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
           userAgentPackageName: 'com.apprun.intervalos',
         ),
         PolylineLayer(

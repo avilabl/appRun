@@ -1,6 +1,46 @@
 import 'dart:convert';
 import 'dart:math' as math;
+import 'package:flutter/material.dart';
 import 'routine.dart';
+
+enum EffortLevel {
+  easy,
+  justRight,
+  hard;
+
+  String get label {
+    switch (this) {
+      case EffortLevel.easy:
+        return 'Fácil';
+      case EffortLevel.justRight:
+        return 'Justo';
+      case EffortLevel.hard:
+        return 'Muy duro';
+    }
+  }
+
+  String get emoji {
+    switch (this) {
+      case EffortLevel.easy:
+        return '😌';
+      case EffortLevel.justRight:
+        return '💪';
+      case EffortLevel.hard:
+        return '🔥';
+    }
+  }
+
+  Color get color {
+    switch (this) {
+      case EffortLevel.easy:
+        return const Color(0xFF10B981);
+      case EffortLevel.justRight:
+        return const Color(0xFF38BDF8);
+      case EffortLevel.hard:
+        return const Color(0xFFEF4444);
+    }
+  }
+}
 
 class GpsRoutePoint {
   final double latitude;
@@ -63,6 +103,8 @@ class SegmentRecord {
   final double maxSpeedKmh;
   final double elevationGainMeters;
   final double caloriesKcal;
+  final int? actualReps;
+  final double? actualWeightKg;
 
   const SegmentRecord({
     required this.orderIndex,
@@ -76,6 +118,8 @@ class SegmentRecord {
     required this.maxSpeedKmh,
     this.elevationGainMeters = 0.0,
     required this.caloriesKcal,
+    this.actualReps,
+    this.actualWeightKg,
   });
 
   String get formattedDuration => formatDurationClock(actualDurationSeconds);
@@ -96,6 +140,8 @@ class SegmentRecord {
         'maxSpeedKmh': maxSpeedKmh,
         'elevationGainMeters': elevationGainMeters,
         'caloriesKcal': caloriesKcal,
+        if (actualReps != null) 'actualReps': actualReps,
+        if (actualWeightKg != null) 'actualWeightKg': actualWeightKg,
       };
 
   factory SegmentRecord.fromJson(Map<String, dynamic> json) {
@@ -119,6 +165,8 @@ class SegmentRecord {
       elevationGainMeters:
           (json['elevationGainMeters'] as num?)?.toDouble() ?? 0.0,
       caloriesKcal: (json['caloriesKcal'] as num?)?.toDouble() ?? 0.0,
+      actualReps: (json['actualReps'] as num?)?.toInt(),
+      actualWeightKg: (json['actualWeightKg'] as num?)?.toDouble(),
     );
   }
 }
@@ -138,6 +186,8 @@ class WorkoutSession {
   final double totalCaloriesKcal;
   final double totalElevationGainMeters;
   final int estimatedSteps;
+  final EffortLevel? effortFeedback;
+  final String? notes;
   final List<SegmentRecord> segments;
   final List<GpsRoutePoint> routePoints;
 
@@ -156,9 +206,37 @@ class WorkoutSession {
     required this.totalCaloriesKcal,
     required this.totalElevationGainMeters,
     required this.estimatedSteps,
+    this.effortFeedback,
+    this.notes,
     required this.segments,
     required this.routePoints,
   });
+
+  WorkoutSession copyWith({
+    EffortLevel? effortFeedback,
+    String? notes,
+  }) {
+    return WorkoutSession(
+      id: id,
+      routineId: routineId,
+      routineName: routineName,
+      startedAt: startedAt,
+      endedAt: endedAt,
+      completedFully: completedFully,
+      usedSimulatedGps: usedSimulatedGps,
+      totalDurationSeconds: totalDurationSeconds,
+      totalDistanceMeters: totalDistanceMeters,
+      avgSpeedKmh: avgSpeedKmh,
+      maxSpeedKmh: maxSpeedKmh,
+      totalCaloriesKcal: totalCaloriesKcal,
+      totalElevationGainMeters: totalElevationGainMeters,
+      estimatedSteps: estimatedSteps,
+      effortFeedback: effortFeedback ?? this.effortFeedback,
+      notes: notes ?? this.notes,
+      segments: segments,
+      routePoints: routePoints,
+    );
+  }
 
   String get formattedDuration => formatDurationClock(totalDurationSeconds);
 
@@ -187,11 +265,20 @@ class WorkoutSession {
         'totalCaloriesKcal': totalCaloriesKcal,
         'totalElevationGainMeters': totalElevationGainMeters,
         'estimatedSteps': estimatedSteps,
+        if (effortFeedback != null) 'effortFeedback': effortFeedback!.name,
+        if (notes != null) 'notes': notes,
         'segments': segments.map((s) => s.toJson()).toList(),
         'routePoints': routePoints.map((p) => p.toJson()).toList(),
       };
 
   factory WorkoutSession.fromJson(Map<String, dynamic> json) {
+    final effortName = json['effortFeedback'] as String?;
+    final effort = effortName != null
+        ? EffortLevel.values.firstWhere(
+            (e) => e.name == effortName,
+            orElse: () => EffortLevel.justRight,
+          )
+        : null;
     return WorkoutSession(
       id: json['id'] as String? ?? '',
       routineId: json['routineId'] as String? ?? '',
@@ -212,6 +299,8 @@ class WorkoutSession {
       totalElevationGainMeters:
           (json['totalElevationGainMeters'] as num?)?.toDouble() ?? 0.0,
       estimatedSteps: (json['estimatedSteps'] as num?)?.toInt() ?? 0,
+      effortFeedback: effort,
+      notes: json['notes'] as String?,
       segments: (json['segments'] as List<dynamic>? ?? [])
           .map((e) => SegmentRecord.fromJson(e as Map<String, dynamic>))
           .toList(),
